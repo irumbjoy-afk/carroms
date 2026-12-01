@@ -1,6 +1,7 @@
 <!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Carrom</title>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <style>
 :root{--bg:#f4efe6;--fg:#2b2118;--card:#fff;--ac:#b5651d;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#1d1812;--fg:#f1e8da;--card:#2b241b;color-scheme:dark}}
@@ -38,7 +39,7 @@ h1{color:#f0b640;text-shadow:0 2px 6px #000a}
 <div class="row"><input id="cd" placeholder="Room code" maxlength="4" style="text-transform:uppercase"><button id="jn" class="alt">Join</button></div>
 <div id="err" style="color:#c0392b"></div></div>
 <div id="lobby" class="card hide"><b>Room code: <span id="rc" style="font-size:22px;letter-spacing:3px"></span></b>
-<div id="pl"></div><div id="md" style="opacity:.8"></div>
+<div id="cs" style="opacity:.8;font-size:13px"></div><div id="pl"></div><div id="md" style="opacity:.8"></div>
 <button id="st">Start game</button><button id="lv" class="alt">Leave</button></div>
 <div id="game" class="hide" style="display:flex;flex-direction:column;align-items:center;gap:6px">
 <div id="top"><div class="tc" id="t0"></div><div id="mid"></div><div class="tc" id="t1"></div></div><div id="sub"></div><canvas id="cv" width="600" height="600"></canvas><div id="pw"><i id="pwf"></i></div>
@@ -142,8 +143,8 @@ function draw(){if(!G)return;if(!BG)mkBG();const c=cx;c.save();c.clearRect(0,0,6
   c.beginPath();c.moveTo(s.x,s.y);c.lineTo(s.x-dx*u,s.y-dy*u);c.strokeStyle='#fff';c.stroke()}
  c.restore()}
 function loop(){if(G&&G.phase=='run'&&sim){for(let i=0;i<3;i++)pk.push(...step(P));
- if(++fc%3==0&&G.mode=='on')R.emit('frame',{a:P.map(p=>[+p.x.toFixed(1),+p.y.toFixed(1),p.a?1:0])});
- if(!moving(P)){const E=resolve();if(G.mode=='on')R.emit('end',E);applyEnd(E)}}
+ if(++fc%3==0&&G.mode=='on')em('frame',{a:P.map(p=>[+p.x.toFixed(1),+p.y.toFixed(1),p.a?1:0])});
+ if(!moving(P)){const E=resolve();if(G.mode=='on')em('end',E);applyEnd(E)}}
  draw();requestAnimationFrame(loop)}
 function wp(e){const r=cv.getBoundingClientRect(),dx=(e.clientX-r.left)*600/r.width-300,dy=(e.clientY-r.top)*600/r.height-300,t=view*Math.PI/2,co=Math.cos(t),si=Math.sin(t);
  return{x:300+dx*co+dy*si,y:300-dx*si+dy*co}}
@@ -157,27 +158,52 @@ function begin(g){G=Object.assign({sp:.5,turn:0,phase:'aim',msg:'',win:-1},g);vi
 document.querySelectorAll('[data-o]').forEach(b=>b.onclick=()=>{const o=b.dataset.o,n=o=='4'?4:2;
  begin({mode:'off',n,seats:Array.from({length:n},(_,i)=>o=='b'&&i==1?{name:'Bot',bot:1}:{name:o=='b'?nm():'Player '+(i+1)})})});
 $('#bk').onclick=leave;
-async function online(host){$('#err').textContent='';const rm=await claude.use('room').catch(()=>null);
- if(!rm){$('#err').textContent='Online play needs this page opened in claude.ai by a signed-in member.';return}
- code=host?Array.from({length:4},()=>'ABCDEFGHJKMNPQRSTUVWXYZ'[Math.random()*23|0]).join(''):$('#cd').value.trim().toUpperCase();
- if(code.length!=4){$('#err').textContent='Enter the 4-letter code.';return}
- try{R=await rm.join('carrom-'+code.toLowerCase())}catch(e){$('#err').textContent='Could not join: '+(e.code||e.message);return}
- R.presence({name:nm(),host:host?1:0,t:Date.now()});$('#rc').textContent=code;show('lobby');
- R.onPeers(ch=>{roster=ch.peers;const m=roster.find(p=>p.isMe&&p.sameTab);me=m&&m.peer;lobby();
-  if(G&&G.mode=='on'&&amHost())ch.left.forEach(l=>{const s=G.seats.findIndex(x=>x.peer==l.peer);if(s>=0)R.emit('bot',{seat:s})})});
- R.on('start',m=>{const h=roster.find(p=>p.peer==m.peer);if(!h||h.presence.host!=1||G)return;const d=m.data;
-  begin({mode:'on',n:d.n,seats:d.seats,myseat:d.seats.findIndex(s=>s.peer==me)})});
- R.on('frame',m=>{if(m.sameTab||!G||!sim&&G.phase=='over')return;G.phase='run';sim=false;m.data.a.forEach((c,i)=>Object.assign(P[i],{x:c[0],y:c[1],a:c[2]}));ui()});
- R.on('end',m=>{if(!m.sameTab&&G)applyEnd(m.data)});
- R.on('bot',m=>{const h=roster.find(p=>p.peer==m.peer);if(G&&h&&h.presence.host==1){G.seats[m.data.seat]={name:'Bot',bot:1};ui();botCheck()}})}
-function players(){return roster.filter(p=>p.kind=='viewer'&&p.presence.name).sort((a,b)=>(b.presence.host||0)-(a.presence.host||0)||a.presence.t-b.presence.t).slice(0,4)}
+const rerr=e=>{const m='Connection error: '+((e&&(e.type||e.code||e.message))||'unknown');$('#cs').textContent=m;$('#err').textContent=m};
+let peer=null,conns=[],members=[],myid='',isHost=false,hc=null,hostid='';
+const H={
+ start:m=>{const h=roster.find(p=>p.peer==m.peer);if(!h||h.presence.host!=1||G)return;const d=m.data;
+  begin({mode:'on',n:d.n,seats:d.seats,myseat:d.seats.findIndex(s=>s.peer==me)})},
+ frame:m=>{if(m.sameTab||!G||(!sim&&G.phase=='over'))return;G.phase='run';sim=false;m.data.a.forEach((c,i)=>P[i]&&Object.assign(P[i],{x:+c[0],y:+c[1],a:c[2]}));ui()},
+ end:m=>{if(!m.sameTab&&G)applyEnd(m.data)},
+ bot:m=>{const h=roster.find(p=>p.peer==m.peer);if(G&&h&&h.presence.host==1){G.seats[m.data.seat]={name:'Bot',bot:1};ui();botCheck()}}};
+function setRoster(){roster=members.map(m=>({peer:m.peer,kind:'viewer',presence:{name:m.name,host:m.host,t:m.t},isMe:m.peer==myid,sameTab:m.peer==myid}));me=myid;lobby()}
+function dispatch(t,d,from){if(H[t])H[t]({topic:t,data:d,peer:from,sameTab:from==myid,isMe:from==myid})}
+const em=(t,d)=>{if(!R)return;dispatch(t,d,myid);const msg={t,d,f:myid};
+ if(isHost)conns.forEach(c=>c.open&&c.send(msg));else if(hc&&hc.open)hc.send(msg)};
+function pushRoster(){setRoster();conns.forEach(c=>c.open&&c.send({t:'_r',d:members}))}
+function drop(c){if(!conns.includes(c))return;conns=conns.filter(x=>x!==c);members=members.filter(m=>m.peer!=c.peer);
+ if(G&&G.mode=='on'){const s=G.seats.findIndex(x=>x.peer==c.peer);if(s>=0)em('bot',{seat:s})}pushRoster()}
+async function online(host){$('#err').textContent='';
+ if(!window.Peer){$('#err').textContent='Could not load the networking library. Check your connection and reload.';return}
+ const cd=host?Array.from({length:4},()=>'ABCDEFGHJKMNPQRSTUVWXYZ'[Math.random()*23|0]).join(''):$('#cd').value.trim().toUpperCase();
+ if(!/^[A-Z]{4}$/.test(cd)){$('#err').textContent='Enter the 4-letter code.';return}
+ code=cd;isHost=host;hostid='crm-x7-'+cd.toLowerCase();conns=[];members=[];
+ peer=host?new Peer(hostid):new Peer();
+ R={leave(){try{peer.destroy()}catch(e){}return Promise.resolve()}};
+ $('#err').textContent='Connecting…';
+ peer.on('error',e=>{const m=e.type=='unavailable-id'?'That code is taken — try again.':e.type=='peer-unavailable'?'Room not found. Check the code (the host must have the page open).':'Connection error: '+e.type;
+  const g=G;leave();$('#err').textContent=m;if(g)$('#err').textContent='Connection lost: '+e.type});
+ peer.on('open',pid=>{myid=pid;$('#rc').textContent=code;
+  if(host){members=[{peer:pid,name:nm(),host:1,t:Date.now()}];setRoster();show('lobby');$('#cs').textContent='Room open — share the code ✓';$('#err').textContent=''}
+  else{hc=peer.connect(hostid,{reliable:true});
+   hc.on('open',()=>{hc.send({t:'_j',d:{name:nm()}});show('lobby');$('#cs').textContent='Connected ✓';$('#err').textContent=''});
+   hc.on('data',d=>{if(!d)return;if(d.t=='_r'&&Array.isArray(d.d)){members=d.d.slice(0,4).map(m=>({peer:String(m.peer),name:String(m.name).slice(0,14),host:m.host?1:0,t:+m.t||0}));setRoster()}
+    else if(d.t=='_full'){leave();$('#err').textContent='Room is full or the game already started.'}
+    else dispatch(d.t,d.d,d.f||hostid)});
+   hc.on('close',()=>{if(R){leave();$('#err').textContent='Disconnected from the host.'}})}});
+ if(host)peer.on('connection',c=>{c.on('data',d=>{if(!d)return;
+  if(d.t=='_j'){if(G||members.length>=4||conns.includes(c)){c.send({t:'_full'});setTimeout(()=>c.close(),300);return}
+   conns.push(c);members.push({peer:c.peer,name:String((d.d&&d.d.name)||'Guest').slice(0,14),host:0,t:Date.now()});pushRoster()}
+  else if(conns.includes(c)&&H[d.t]){dispatch(d.t,d.d,c.peer);conns.forEach(o=>o!==c&&o.open&&o.send({t:d.t,d:d.d,f:c.peer}))}});
+  c.on('close',()=>drop(c));c.on('error',()=>drop(c))})}
+function players(){return roster.filter(p=>p.kind!='agent'&&p.presence&&p.presence.t).sort((a,b)=>(b.presence.host||0)-(a.presence.host||0)||a.presence.t-b.presence.t).slice(0,4)}
 function lobby(){if(G)return;const ps=players(),box=$('#pl');box.textContent='';
- ps.forEach((p,i)=>{const d=document.createElement('div');d.className='p';d.textContent=(p.presence.host?'👑 ':'👤 ')+String(p.presence.name).slice(0,14)+(p.isMe&&p.sameTab?' (you)':'')+' · Team '+(i%2?'Black':'White');box.append(d)});
- const n=ps.length;$('#md').textContent=n<2?'1 player: 1v1 against a bot (or wait for friends).':n==2?'2 players: 1v1':n==3?'3 players: 2v2 with 1 bot as the 4th':'4 players: 2v2 teams';
+ ps.forEach((p,i)=>{const d=document.createElement('div');d.className='p';d.textContent=(p.presence.host?'👑 ':'👤 ')+String(p.presence.name||'Guest').slice(0,14)+(p.isMe&&p.sameTab?' (you)':'')+' · Team '+(i%2?'Black':'White');box.append(d)});
+ const n=ps.length;$('#md').textContent=!ps.some(p=>p.presence.host==1)?'Waiting for the host…':n<2?'1 player: 1v1 against a bot (or wait for friends).':n==2?'2 players: 1v1':n==3?'3 players: 2v2 with 1 bot as the 4th':'4 players: 2v2 teams';
  const host=ps.some(p=>p.isMe&&p.sameTab&&p.presence.host==1);$('#st').classList.toggle('hide',!host)}
-$('#st').onclick=()=>{const ps=players(),c=ps.length,n=c>2?4:2,seats=Array.from({length:n},(_,i)=>ps[i]?{peer:ps[i].peer,name:String(ps[i].presence.name).slice(0,14)}:{name:'Bot',bot:1});
- R.emit('start',{n,seats})};
-function leave(){if(R)R.leave().catch(()=>{});R=null;G=null;sim=false;roster=[];show('menu')}
+$('#st').onclick=()=>{const ps=players(),c=ps.length,n=c>2?4:2,seats=Array.from({length:n},(_,i)=>ps[i]?{peer:ps[i].peer,name:String(ps[i].presence.name||'Guest').slice(0,14)}:{name:'Bot',bot:1});
+ em('start',{n,seats})};
+function leave(){if(R)R.leave();R=null;G=null;sim=false;roster=[];conns=[];members=[];show('menu')}
 $('#lv').onclick=leave;$('#mk').onclick=()=>online(1);$('#jn').onclick=()=>online(0);
 requestAnimationFrame(loop);
 </script></body></html>
